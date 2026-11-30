@@ -7,19 +7,18 @@
 2. Отдельно смотрим, насколько текущий уровень отличается от обычного
    уровня ряда (признак уровня).
 3. Берём худшее из двух отклонений — это score.
-4. Тревога ставится, только если score >= 0.6 И значение вышло из
-   нормального диапазона, найденного по нормальным обучающим точкам.
+4. Пороги берём не руками, а из распределения score на нормальных
+   обучающих точках: 95-й процентиль для предупреждения и 99-й для
+   инцидента.
 
-Проверка нормального диапазона убирает ложные срабатывания: если
-температура обычная, система молчит, даже когда score немного вырос.
-Порог 0.6 взят из предыдущего эксперимента и не подбирается по тесту.
+Такой порог автоматически подстраивается под конкретный ряд и не требует
+проверять сырые значения по заранее заданному диапазону. По тестовой
+выборке пороги не подбираются.
 
-Для демонстрации трёх действий дежурного используем два уровня:
-  не тревога             -> НАБЛЮДАТЬ
-  0.6 <= score < 1.2     -> ПРОВЕРИТЬ
-  score >= 1.2           -> РЕАГИРОВАТЬ
-Уровень 1.2 — учебная эвристика (двукратный запас над порогом тревоги),
-а не промышленный норматив.
+Действия дежурного:
+  score < warning     -> НАБЛЮДАТЬ
+  warning<=score<inc  -> ПРОВЕРИТЬ
+  score >= incident   -> РЕАГИРОВАТЬ
 """
 
 from pathlib import Path
@@ -42,10 +41,8 @@ TEST_PATH = Path("results/test.csv")
 OUTPUT_PATH = Path("results/test_predictions.csv")
 METRICS_PATH = Path("results/baseline_metrics.md")
 
-THRESHOLD = 0.6
-INCIDENT_THRESHOLD = 1.2
-NORMAL_LOW_PERCENTILE = 1
-NORMAL_HIGH_PERCENTILE = 99
+WARNING_PERCENTILE = 95
+INCIDENT_PERCENTILE = 99
 
 
 def main():
@@ -66,7 +63,6 @@ def main():
     full = full.sort_values("timestamp").reset_index(drop=True)
 
     series = full["value"].astype(float)
-    values = series.to_numpy(dtype=float)
     labels = full["is_anomaly"].to_numpy(dtype=int)
     timestamps = full["timestamp"]
 
@@ -90,23 +86,25 @@ def main():
         features["z_level"].abs().to_numpy(),
     )
 
-    normal_values = values[:first_anomaly][fit_mask[:first_anomaly]]
-    normal_low, normal_high = np.percentile(
-        normal_values,
-        [NORMAL_LOW_PERCENTILE, NORMAL_HIGH_PERCENTILE],
-    )
+    normal_scores = score[:first_anomaly][fit_mask[:first_anomaly]]
+    warning_threshold = float(np.percentile(normal_scores, WARNING_PERCENTILE))
+    incident_threshold = float(np.percentile(normal_scores, INCIDENT_PERCENTILE))
 
     test_score = score[train_len:]
-    test_values = values[train_len:]
     test_y = labels[train_len:]
-    outside_normal = (test_values < normal_low) | (test_values > normal_high)
-    test_prediction = ((test_score >= THRESHOLD) & outside_normal).astype(int)
+    test_prediction = (test_score >= warning_threshold).astype(int)
 
     matrix = confusion_matrix(test_y, test_prediction, labels=[0, 1])
 
     print("БАЗОВЫЙ ДЕТЕКТОР: СЕЗОННЫЙ Z-SCORE + УРОВЕНЬ")
-    print(f"Порог тревоги: {THRESHOLD}")
-    print(f"Нормальный диапазон (1-99%): {normal_low:.2f} ... {normal_high:.2f}")
+    print(
+        f"Порог предупреждения ({WARNING_PERCENTILE}% train): "
+        f"{warning_threshold:.3f}"
+    )
+    print(
+        f"Порог инцидента ({INCIDENT_PERCENTILE}% train): "
+        f"{incident_threshold:.3f}"
+    )
     print(f"Шаг ряда: {step_seconds} секунд")
     print(f"Точек до первой аномалии (настройка масштаба): {first_anomaly}")
 
@@ -141,8 +139,8 @@ def main():
 
     output["action"] = np.select(
         [
-            test_prediction == 0,
-            test_score < INCIDENT_THRESHOLD,
+            test_score < warning_threshold,
+            test_score < incident_threshold,
         ],
         ["НАБЛЮДАТЬ", "ПРОВЕРИТЬ"],
         default="РЕАГИРОВАТЬ",
@@ -158,8 +156,8 @@ def main():
 
     report = f"""# Оценка базового детектора
 
-- Порог тревоги: **{THRESHOLD}**
-- Нормальный диапазон: **{normal_low:.2f} ... {normal_high:.2f}**
+- Порог предупреждения ({WARNING_PERCENTILE}% train): **{warning_threshold:.3f}**
+- Порог инцидента ({INCIDENT_PERCENTILE}% train): **{incident_threshold:.3f}**
 - Шаг ряда: **{step_seconds}** секунд
 - Тестовых наблюдений: **{len(test_y)}**
 - Аномалий в тесте: **{int(test_y.sum())}**
@@ -192,9 +190,8 @@ def main():
 
 - **Recall** показывает, какую долю настоящих аномалий мы поймали.
 - **Precision** показывает, какая доля тревог оказалась правдой.
-- Тревога теперь ставится только при выходе значения из нормального
-  диапазона. Поэтому система больше не реагирует на обычную температуру,
-  хотя часть отклонений всё ещё может быть ложной.
+- Пороги считаются по распределению score на нормальных обучающих точках.
+  Поэтому они подстраиваются под конкретный ряд, а не задаются руками.
 - Полнота по точкам ниже, зато ложных срабатываний стало заметно меньше.
 """
     METRICS_PATH.write_text(report, encoding="utf-8")
