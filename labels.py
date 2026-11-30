@@ -7,10 +7,10 @@
 import json
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
+
+from plotting import show_if_needed
 
 DATA_PATH = Path("data/ambient_temperature_system_failure.csv")
 WINDOWS_PATH = Path("data/combined_windows.json")
@@ -61,6 +61,7 @@ def main():
     plt.grid(True)
     plt.tight_layout()
     plt.savefig(RESULTS_DIR / "temperature_labels.png", dpi=130)
+    show_if_needed()
     plt.close()
 
     df.to_csv(RESULTS_DIR / "labeled_data.csv", index=False)

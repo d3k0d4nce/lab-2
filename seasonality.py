@@ -7,10 +7,10 @@
 
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
+
+from plotting import show_if_needed
 
 DATA_PATH = Path("data/ambient_temperature_system_failure.csv")
 RESULTS_DIR = Path("results")
@@ -43,6 +43,7 @@ def main():
     plt.grid(True)
     plt.tight_layout()
     plt.savefig(RESULTS_DIR / "seasonality.png", dpi=130)
+    show_if_needed()
     plt.close()
 
     report = f"""# Проверка сезонности
