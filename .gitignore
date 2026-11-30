@@ -1,0 +1,17 @@
+
+# Виртуальное окружение
+.venv/
+venv/
+
+# Кэш Python
+__pycache__/
+*.pyc
+
+# Служебные файлы редакторов
+.idea/
+.vscode/
+*.sublime-workspace
+
+# Системные файлы Windows
+Thumbs.db
+Desktop.ini
