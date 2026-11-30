@@ -1,3 +1,0 @@
-episode_id,split,start_time,end_time,duration_points,peak_score,min_value,max_value,severity,overlaps_label
-1,validation,2013-12-22 19:00:00,2013-12-25 19:00:00,73,9.589,76.85,86.22,INCIDENT,1
-2,test,2014-04-12 19:00:00,2014-04-15 20:00:00,74,10.445,57.46,71.11,INCIDENT,1
