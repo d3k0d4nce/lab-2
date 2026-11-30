@@ -15,3 +15,10 @@ __pycache__/
 # Системные файлы Windows
 Thumbs.db
 Desktop.ini
+
+# macOS
+.DS_Store
+
+# Исходная папка с алгоритмом, из которой собрано решение.
+# Сам алгоритм уже перенесён в features.py / baseline.py.
+anomaly_detection_stage2_final/

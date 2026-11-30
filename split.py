@@ -1,39 +1,40 @@
+"""Хронологическое разделение данных на обучение и проверку.
+
+Важно: перемешивать строки нельзя. Модель должна учиться на прошлом
+и проверяться на будущем, иначе оценка будет нечестной.
+"""
+
+from pathlib import Path
 
 import pandas as pd
 
-# 1. Загружаем данные с метками аномалий
-df = pd.read_csv("results/labeled_data.csv")
+LABELED_PATH = Path("results/labeled_data.csv")
+RESULTS_DIR = Path("results")
 
-# 2. Преобразуем время и сортируем записи
-df["timestamp"] = pd.to_datetime(df["timestamp"])
-df = df.sort_values("timestamp").reset_index(drop=True)
 
-# 3. Определяем границу разделения: 70% / 30%
-split_index = int(len(df) * 0.7)
+def main():
+    df = pd.read_csv(LABELED_PATH)
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df = df.sort_values("timestamp").reset_index(drop=True)
 
-train = df.iloc[:split_index].copy()
-test = df.iloc[split_index:].copy()
+    split_index = int(len(df) * 0.70)
+    train = df.iloc[:split_index].copy()
+    test = df.iloc[split_index:].copy()
 
-# 4. Выводим размеры выборок
-print("Обучающая выборка:")
-print("Количество записей:", len(train))
-print("Начало:", train["timestamp"].min())
-print("Конец:", train["timestamp"].max())
+    print("Обучающая выборка (70%):")
+    print(f"  записей: {len(train)}")
+    print(f"  период: {train['timestamp'].min()} ... {train['timestamp'].max()}")
+    print(f"  аномалий: {int(train['is_anomaly'].sum())}")
 
-print("\nТестовая выборка:")
-print("Количество записей:", len(test))
-print("Начало:", test["timestamp"].min())
-print("Конец:", test["timestamp"].max())
+    print("\nТестовая выборка (30%):")
+    print(f"  записей: {len(test)}")
+    print(f"  период: {test['timestamp'].min()} ... {test['timestamp'].max()}")
+    print(f"  аномалий: {int(test['is_anomaly'].sum())}")
 
-# 5. Считаем нормальные и аномальные точки
-print("\nАномалии в обучающей выборке:")
-print(train["is_anomaly"].value_counts())
+    train.to_csv(RESULTS_DIR / "train.csv", index=False)
+    test.to_csv(RESULTS_DIR / "test.csv", index=False)
+    print(f"\nФайлы сохранены в {RESULTS_DIR}/")
 
-print("\nАномалии в тестовой выборке:")
-print(test["is_anomaly"].value_counts())
 
-# 6. Сохраняем выборки
-train.to_csv("results/train.csv", index=False)
-test.to_csv("results/test.csv", index=False)
-
-print("\nРазделение успешно завершено!")
+if __name__ == "__main__":
+    main()

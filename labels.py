@@ -1,99 +1,71 @@
+"""Разметка ряда по известным окнам аномалий из NAB.
 
-import pandas as pd
+Берём готовые интервалы из data/combined_windows.json. Всё, что попало
+в эти интервалы, помечаем как аномалию (is_anomaly = 1), остальное — норма.
+"""
+
 import json
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import pandas as pd
 
-# 1. Загружаем исходные данные
-df = pd.read_csv(
-    "data/ambient_temperature_system_failure.csv"
-)
+DATA_PATH = Path("data/ambient_temperature_system_failure.csv")
+WINDOWS_PATH = Path("data/combined_windows.json")
+SERIES_NAME = "realKnownCause/ambient_temperature_system_failure.csv"
+RESULTS_DIR = Path("results")
 
-df["timestamp"] = pd.to_datetime(df["timestamp"])
 
-df = df.sort_values("timestamp").reset_index(drop=True)
+def main():
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-# 2. Загружаем разметку NAB
-with open(
-    "data/combined_windows.json",
-    "r",
-    encoding="utf-8"
-) as file:
-    labels = json.load(file)
+    df = pd.read_csv(DATA_PATH)
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df = df.sort_values("timestamp").reset_index(drop=True)
 
-# 3. Выбираем разметку нашего временного ряда
-series_name = (
-    "realKnownCause/"
-    "ambient_temperature_system_failure.csv"
-)
+    with WINDOWS_PATH.open("r", encoding="utf-8") as file:
+        labels = json.load(file)
 
-anomaly_windows = labels[series_name]
+    windows = labels[SERIES_NAME]
+    print("Интервалы аномалий из NAB:")
+    for start, end in windows:
+        print(f"- {start} ... {end}")
 
-print("Найденные интервалы аномалий:")
-print(anomaly_windows)
+    df["is_anomaly"] = 0
+    for start, end in windows:
+        mask = df["timestamp"].between(pd.Timestamp(start), pd.Timestamp(end))
+        df.loc[mask, "is_anomaly"] = 1
 
-# 4. Создаём столбец с метками
-df["is_anomaly"] = 0
+    normal_count = int((df["is_anomaly"] == 0).sum())
+    anomaly_count = int((df["is_anomaly"] == 1).sum())
 
-# 5. Отмечаем аномальные интервалы
-for start, end in anomaly_windows:
+    print(f"\nНормальных наблюдений: {normal_count}")
+    print(f"Аномальных наблюдений: {anomaly_count}")
 
-    start = pd.to_datetime(start)
-    end = pd.to_datetime(end)
-
-    mask = (
-        (df["timestamp"] >= start) &
-        (df["timestamp"] <= end)
+    anomalies = df[df["is_anomaly"] == 1]
+    plt.figure(figsize=(15, 6))
+    plt.plot(df["timestamp"], df["value"], linewidth=0.7, label="Температура")
+    plt.scatter(
+        anomalies["timestamp"],
+        anomalies["value"],
+        color="red",
+        s=8,
+        label="Аномалии по разметке NAB",
     )
+    plt.title("Температура и размеченные аномалии")
+    plt.xlabel("Время")
+    plt.ylabel("Температура")
+    plt.legend()
+    plt.grid(True)
+    plt.tight_layout()
+    plt.savefig(RESULTS_DIR / "temperature_labels.png", dpi=130)
+    plt.close()
 
-    df.loc[mask, "is_anomaly"] = 1
+    df.to_csv(RESULTS_DIR / "labeled_data.csv", index=False)
+    print(f"\nРазмеченные данные сохранены в {RESULTS_DIR / 'labeled_data.csv'}")
 
-# 6. Считаем количество нормальных и аномальных точек
-normal_count = (df["is_anomaly"] == 0).sum()
 
-anomaly_count = (df["is_anomaly"] == 1).sum()
-
-print("\nКоличество нормальных точек:")
-print(normal_count)
-
-print("\nКоличество аномальных точек:")
-print(anomaly_count)
-
-# 7. Строим график
-plt.figure(figsize=(15, 6))
-
-plt.plot(
-    df["timestamp"],
-    df["value"],
-    label="Температура",
-    linewidth=0.7
-)
-
-anomalies = df[df["is_anomaly"] == 1]
-
-plt.scatter(
-    anomalies["timestamp"],
-    anomalies["value"],
-    color="red",
-    s=8,
-    label="Размеченные аномалии"
-)
-
-plt.title("Температура и размеченные аномалии NAB")
-plt.xlabel("Время")
-plt.ylabel("Температура")
-
-plt.legend()
-plt.grid(True)
-plt.tight_layout()
-
-# 8. Сохраняем график и размеченные данные
-plt.savefig("results/temperature_labels.png")
-
-df.to_csv(
-    "results/labeled_data.csv",
-    index=False
-)
-
-plt.show()
-
-print("\nРазметка успешно завершена!")
+if __name__ == "__main__":
+    main()
