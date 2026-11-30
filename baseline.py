@@ -6,14 +6,14 @@
    значения в этот же час в предыдущие 7 дней (сезонный признак).
 2. Отдельно смотрим, насколько текущий уровень отличается от обычного
    уровня ряда (признак уровня).
-3. Берём худшее из двух отклонений — это score.
-4. Пороги берём не руками, а из распределения score на нормальных
-   обучающих точках: 95-й процентиль для предупреждения и 99-й для
-   инцидента.
+3. Берём худшее из двух отклонений и сглаживаем его за 14 дней. Так
+   детектор ловит не одиночный выброс, а устойчивый сдвиг температуры.
+4. Порог не задаём числом. Для каждой точки берём 85-й и 95-й процентили
+   score за прошлые 56 дней. Поэтому порог подстраивается под текущий
+   режим ряда и не требует проверять сырые значения по диапазону.
 
-Такой порог автоматически подстраивается под конкретный ряд и не требует
-проверять сырые значения по заранее заданному диапазону. По тестовой
-выборке пороги не подбираются.
+По тестовой выборке пороги не подбираются: в каждый момент времени
+используются только прошлые значения score.
 
 Действия дежурного:
   score < warning     -> НАБЛЮДАТЬ
@@ -41,8 +41,27 @@ TEST_PATH = Path("results/test.csv")
 OUTPUT_PATH = Path("results/test_predictions.csv")
 METRICS_PATH = Path("results/baseline_metrics.md")
 
-WARNING_PERCENTILE = 95
-INCIDENT_PERCENTILE = 99
+SMOOTH_DAYS = 14
+THRESHOLD_WINDOW_DAYS = 56
+WARNING_QUANTILE = 0.85
+INCIDENT_QUANTILE = 0.95
+VALIDATION_FRACTION = 0.7
+
+
+def adaptive_threshold(score, window, quantile):
+    """Порог по прошлым значениям score, без заглядывания вперёд."""
+    min_periods = max(24, window // 8)
+    rolling = (
+        score.rolling(window=window, min_periods=min_periods)
+        .quantile(quantile)
+        .shift(1)
+    )
+    expanding = (
+        score.expanding(min_periods=1)
+        .quantile(quantile)
+        .shift(1)
+    )
+    return rolling.fillna(expanding).fillna(score.iloc[0]).to_numpy()
 
 
 def main():
@@ -81,32 +100,79 @@ def main():
     context = fit_context(series, step_seconds, fit_mask)
     features = build_features(series, context)
 
-    score = np.maximum(
-        features["z_seas"].abs().to_numpy(),
-        features["z_level"].abs().to_numpy(),
+    raw_score = pd.Series(
+        np.maximum(
+            features["z_seas"].abs().to_numpy(),
+            features["z_level"].abs().to_numpy(),
+        ),
+        index=full.index,
     )
+    smooth_points = max(1, SMOOTH_DAYS * context.period)
+    score_series = (
+        raw_score.rolling(
+            window=smooth_points,
+            min_periods=max(1, smooth_points // 4),
+        )
+        .mean()
+        .fillna(0.0)
+    )
+    score = score_series.to_numpy()
 
-    normal_scores = score[:first_anomaly][fit_mask[:first_anomaly]]
-    warning_threshold = float(np.percentile(normal_scores, WARNING_PERCENTILE))
-    incident_threshold = float(np.percentile(normal_scores, INCIDENT_PERCENTILE))
+    threshold_window = max(1, THRESHOLD_WINDOW_DAYS * context.period)
+    warning_threshold = adaptive_threshold(
+        score_series, threshold_window, WARNING_QUANTILE
+    )
+    incident_threshold = adaptive_threshold(
+        score_series, threshold_window, INCIDENT_QUANTILE
+    )
+    incident_threshold = np.maximum(incident_threshold, warning_threshold)
+
+    validation_start = int(train_len * VALIDATION_FRACTION)
+    validation_y = labels[validation_start:train_len]
+    validation_score = score[validation_start:train_len]
+    validation_threshold = warning_threshold[validation_start:train_len]
+    validation_prediction = (validation_score >= validation_threshold).astype(int)
+
+    validation_accuracy = accuracy_score(validation_y, validation_prediction)
+    validation_precision = precision_score(
+        validation_y, validation_prediction, zero_division=0
+    )
+    validation_recall = recall_score(
+        validation_y, validation_prediction, zero_division=0
+    )
+    validation_f1 = f1_score(validation_y, validation_prediction, zero_division=0)
 
     test_score = score[train_len:]
+    test_warning = warning_threshold[train_len:]
+    test_incident = incident_threshold[train_len:]
     test_y = labels[train_len:]
-    test_prediction = (test_score >= warning_threshold).astype(int)
+    test_prediction = (test_score >= test_warning).astype(int)
 
     matrix = confusion_matrix(test_y, test_prediction, labels=[0, 1])
 
-    print("БАЗОВЫЙ ДЕТЕКТОР: СЕЗОННЫЙ Z-SCORE + УРОВЕНЬ")
+    print("БАЗОВЫЙ ДЕТЕКТОР: СГЛАЖЕННЫЙ СЕЗОННЫЙ Z-SCORE + УРОВЕНЬ")
+    print(f"Сглаживание score: {SMOOTH_DAYS} дней")
+    print(f"Окно адаптивных порогов: {THRESHOLD_WINDOW_DAYS} дней")
     print(
-        f"Порог предупреждения ({WARNING_PERCENTILE}% train): "
-        f"{warning_threshold:.3f}"
+        f"Квантили порогов: {WARNING_QUANTILE:.0%} и "
+        f"{INCIDENT_QUANTILE:.0%}"
     )
     print(
-        f"Порог инцидента ({INCIDENT_PERCENTILE}% train): "
-        f"{incident_threshold:.3f}"
+        "Порог предупреждения на тесте: "
+        f"{test_warning.min():.3f} .. {test_warning.max():.3f}"
+    )
+    print(
+        "Порог инцидента на тесте: "
+        f"{test_incident.min():.3f} .. {test_incident.max():.3f}"
     )
     print(f"Шаг ряда: {step_seconds} секунд")
     print(f"Точек до первой аномалии (настройка масштаба): {first_anomaly}")
+
+    print("\nКонтроль на validation:")
+    print(f"Accuracy:  {validation_accuracy:.4f}")
+    print(f"Precision: {validation_precision:.4f}")
+    print(f"Recall:    {validation_recall:.4f}")
+    print(f"F1:        {validation_f1:.4f}")
 
     print("\nМатрица ошибок (строки — правда, столбцы — прогноз):")
     print(matrix)
@@ -135,12 +201,14 @@ def main():
 
     output = full.iloc[train_len:].copy()
     output["anomaly_score"] = test_score
+    output["warning_threshold"] = test_warning
+    output["incident_threshold"] = test_incident
     output["prediction"] = test_prediction
 
     output["action"] = np.select(
         [
-            test_score < warning_threshold,
-            test_score < incident_threshold,
+            test_score < test_warning,
+            test_score < test_incident,
         ],
         ["НАБЛЮДАТЬ", "ПРОВЕРИТЬ"],
         default="РЕАГИРОВАТЬ",
@@ -156,20 +224,35 @@ def main():
 
     report = f"""# Оценка базового детектора
 
-- Порог предупреждения ({WARNING_PERCENTILE}% train): **{warning_threshold:.3f}**
-- Порог инцидента ({INCIDENT_PERCENTILE}% train): **{incident_threshold:.3f}**
+## Настройка
+
+- Сглаживание score: **{SMOOTH_DAYS} дней**
+- Окно адаптивных порогов: **{THRESHOLD_WINDOW_DAYS} дней**
+- Квантили: **{WARNING_QUANTILE:.0%}** для предупреждения,
+  **{INCIDENT_QUANTILE:.0%}** для инцидента
+- Порог предупреждения на тесте: **{test_warning.min():.3f} – {test_warning.max():.3f}**
+- Порог инцидента на тесте: **{test_incident.min():.3f} – {test_incident.max():.3f}**
 - Шаг ряда: **{step_seconds}** секунд
 - Тестовых наблюдений: **{len(test_y)}**
 - Аномалий в тесте: **{int(test_y.sum())}**
 
-## Матрица ошибок
+## Контроль на validation
+
+| Метрика | Значение |
+|---|---:|
+| Accuracy | {validation_accuracy:.4f} |
+| Precision | {validation_precision:.4f} |
+| Recall | {validation_recall:.4f} |
+| F1 | {validation_f1:.4f} |
+
+## Матрица ошибок на тесте
 
 |  | прогноз: норма | прогноз: аномалия |
 |---|---:|---:|
 | правда: норма | {matrix[0, 0]} | {matrix[0, 1]} |
 | правда: аномалия | {matrix[1, 0]} | {matrix[1, 1]} |
 
-## Метрики
+## Метрики на тесте
 
 | Метрика | Значение |
 |---|---:|
@@ -190,9 +273,12 @@ def main():
 
 - **Recall** показывает, какую долю настоящих аномалий мы поймали.
 - **Precision** показывает, какая доля тревог оказалась правдой.
-- Пороги считаются по распределению score на нормальных обучающих точках.
-  Поэтому они подстраиваются под конкретный ряд, а не задаются руками.
-- Полнота по точкам ниже, зато ложных срабатываний стало заметно меньше.
+- Score сглаживается за 14 дней, поэтому детектор реагирует на устойчивый
+  сдвиг температуры, а не на одну случайную точку.
+- Порог плавает: для каждой точки он считается по прошлым 56 дням.
+  Поэтому он подстраивается под текущий режим ряда и не задаётся руками.
+- По тестовой выборке пороги не подбираются: используются только прошлые
+  значения score.
 """
     METRICS_PATH.write_text(report, encoding="utf-8")
 
